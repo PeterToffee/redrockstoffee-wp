@@ -195,3 +195,12 @@
 - assets/label-configurator.js  (DIFF)
 - rrt-label-configurator.php  (DIFF)
 - verified: round trip + live pages passed (11 checks, 0 warnings). Server backups: *.bak.1794952298. Rollback: .claude/deploy/rollback.sh 1794952298 --go
+
+## 2026-11-29 - deploy 1795983011 (commit 216bf4dc)
+- inc/handle-submission.php  (DIFF)
+- Scoped deploy: HP Color LaserJet Pro MFP M477-safe print sheet only (second
+  admin-email attachment, baked-in margin). All other local work this session
+  (split-shipment cart feature, eyeball viewer, off-center alarm fix, catalog
+  image-quality fix) deliberately held back, uncommitted, per Pete's "hold
+  back all the other work."
+- verified: round trip + live pages passed (5 checks, 0 warnings). Server backups: ~/deploy-backups/1795983011/backup. Rollback: .claude/deploy/rollback.sh 1795983011 --go
