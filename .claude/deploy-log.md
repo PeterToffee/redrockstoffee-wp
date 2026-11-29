@@ -204,3 +204,7 @@
   image-quality fix) deliberately held back, uncommitted, per Pete's "hold
   back all the other work."
 - verified: round trip + live pages passed (5 checks, 0 warnings). Server backups: ~/deploy-backups/1795983011/backup. Rollback: .claude/deploy/rollback.sh 1795983011 --go
+
+## 2026-11-29 13:34 - deploy 1795983011 (commit 0f8f5998)
+- inc/handle-submission.php  (DIFF)
+- verified: round trip + live pages passed (9 checks, 0 warnings). Server backups: *.bak.1795983011. Rollback: .claude/deploy/rollback.sh 1795983011 --go
