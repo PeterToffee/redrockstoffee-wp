@@ -27,6 +27,57 @@ function rrt_label_fresh_nonce() {
 	);
 }
 
+// ─── Destination parsing, shared by designs and plain quick-added products ──
+// Nothing here is trusted as-is: every field is re-sanitized, and a
+// recipient/address with no name is simply dropped rather than carried
+// through as a half-filled destination. See inc/woocommerce-cart-
+// integration.php's rrt_label_build_cart_lines() for how these turn into
+// actual cart lines.
+
+function rrt_label_sanitize_ship_mode( $raw ) {
+	$raw = is_string( $raw ) ? $raw : '';
+	return in_array( $raw, array( 'main', 'one', 'split' ), true ) ? $raw : 'main';
+}
+
+function rrt_label_sanitize_ship_to( $raw ) {
+	if ( ! is_array( $raw ) || empty( $raw['name'] ) ) {
+		return null;
+	}
+	return array(
+		'name'     => sanitize_text_field( wp_unslash( $raw['name'] ) ),
+		'company'  => isset( $raw['company'] ) ? sanitize_text_field( wp_unslash( $raw['company'] ) ) : '',
+		'address1' => isset( $raw['address1'] ) ? sanitize_text_field( wp_unslash( $raw['address1'] ) ) : '',
+		'address2' => isset( $raw['address2'] ) ? sanitize_text_field( wp_unslash( $raw['address2'] ) ) : '',
+		'city'     => isset( $raw['city'] ) ? sanitize_text_field( wp_unslash( $raw['city'] ) ) : '',
+		'state'    => isset( $raw['state'] ) ? sanitize_text_field( wp_unslash( $raw['state'] ) ) : '',
+		'zip'      => isset( $raw['zip'] ) ? sanitize_text_field( wp_unslash( $raw['zip'] ) ) : '',
+	);
+}
+
+function rrt_label_sanitize_recipients( $raw ) {
+	if ( ! is_array( $raw ) ) {
+		return array();
+	}
+	$out = array();
+	foreach ( $raw as $r ) {
+		if ( ! is_array( $r ) || empty( $r['name'] ) ) {
+			continue; // name is the one thing a recipient needs to be worth keeping -- same rule the configurator UI enforces client-side.
+		}
+		$out[] = array(
+			'name'     => sanitize_text_field( wp_unslash( $r['name'] ) ),
+			'company'  => isset( $r['company'] ) ? sanitize_text_field( wp_unslash( $r['company'] ) ) : '',
+			'address1' => isset( $r['address1'] ) ? sanitize_text_field( wp_unslash( $r['address1'] ) ) : '',
+			'address2' => isset( $r['address2'] ) ? sanitize_text_field( wp_unslash( $r['address2'] ) ) : '',
+			'city'     => isset( $r['city'] ) ? sanitize_text_field( wp_unslash( $r['city'] ) ) : '',
+			'state'    => isset( $r['state'] ) ? sanitize_text_field( wp_unslash( $r['state'] ) ) : '',
+			'zip'      => isset( $r['zip'] ) ? sanitize_text_field( wp_unslash( $r['zip'] ) ) : '',
+			'qty'      => max( 1, (int) ( $r['qty'] ?? 1 ) ),
+			'note'     => isset( $r['note'] ) ? sanitize_textarea_field( wp_unslash( $r['note'] ) ) : '',
+		);
+	}
+	return $out;
+}
+
 /**
  * Pete, 2026-10-27: "have those saved in a manner so they are grouped with
  * all the parts, easily identifiable and side by side in a folder" — one
@@ -285,9 +336,47 @@ function rrt_label_handle_submit() {
 	// 'layers' here is the SAME raw per-layer JSON the single-design
 	// version used to send as the top-level 'layers' field — see
 	// label-configurator.js's buildLayersMetaForDraft().
+	//
+	// 2026-11-25: a submission no longer HAS to contain a design — "Add a
+	// product" lets a customer order plain, non-customized catalog items
+	// with zero custom labels (Pete: "they get shoved past the design
+	// process even just to select non-customized... orders"), so an empty
+	// $designs_raw is only an error once $product_results below also turns
+	// out empty.
 	$designs_raw = isset( $_POST['designs'] ) ? json_decode( wp_unslash( $_POST['designs'] ), true ) : null;
-	if ( ! is_array( $designs_raw ) || empty( $designs_raw ) ) {
-		wp_send_json_error( array( 'message' => 'Please add a logo and/or some text to your label.' ) );
+	if ( ! is_array( $designs_raw ) ) {
+		$designs_raw = array();
+	}
+
+	// Plain quick-added products -- same shape of destination data as a
+	// design (ship_mode/ship_to/recipients), just no artwork/layers at
+	// all. product_id is checked against the real catalog allow-list
+	// (inc/woocommerce-cart-integration.php's rrt_label_wc_catalog_product_ids())
+	// — anything else is silently dropped, never trusted as-is.
+	$products_raw    = isset( $_POST['products'] ) ? json_decode( wp_unslash( $_POST['products'] ), true ) : null;
+	$product_results = array();
+	if ( is_array( $products_raw ) ) {
+		$allowed_ids = function_exists( 'rrt_label_wc_catalog_product_ids' ) ? rrt_label_wc_catalog_product_ids() : array();
+		foreach ( $products_raw as $product_raw ) {
+			if ( ! is_array( $product_raw ) ) {
+				continue;
+			}
+			$product_id = absint( $product_raw['product_id'] ?? 0 );
+			if ( ! $product_id || ! in_array( $product_id, $allowed_ids, true ) ) {
+				continue;
+			}
+			$product_results[] = array(
+				'product_id' => $product_id,
+				'quantity'   => max( 1, (int) ( $product_raw['quantity'] ?? 1 ) ),
+				'ship_mode'  => rrt_label_sanitize_ship_mode( $product_raw['ship_mode'] ?? 'main' ),
+				'ship_to'    => rrt_label_sanitize_ship_to( $product_raw['ship_to'] ?? null ),
+				'recipients' => rrt_label_sanitize_recipients( $product_raw['recipients'] ?? array() ),
+			);
+		}
+	}
+
+	if ( empty( $designs_raw ) && empty( $product_results ) ) {
+		wp_send_json_error( array( 'message' => 'Please add a logo and/or some text to your label, or add a product.' ) );
 	}
 
 	$flavors         = rrt_label_flavors();
@@ -331,6 +420,13 @@ function rrt_label_handle_submit() {
 		// label-configurator.js), separate from $message's whole-order
 		// note above.
 		$design_note = isset( $design_raw['note'] ) ? sanitize_textarea_field( wp_unslash( $design_raw['note'] ) ) : '';
+
+		// 2026-11-25: where this design ships -- see inc/woocommerce-cart-
+		// integration.php's rrt_label_build_cart_lines() for how these three
+		// turn into one or many real cart lines.
+		$ship_mode  = rrt_label_sanitize_ship_mode( $design_raw['ship_mode'] ?? 'main' );
+		$ship_to    = rrt_label_sanitize_ship_to( $design_raw['ship_to'] ?? null );
+		$recipients = rrt_label_sanitize_recipients( $design_raw['recipients'] ?? array() );
 
 		$layers_raw = is_array( $design_raw['layers'] ?? null ) ? $design_raw['layers'] : array();
 		if ( empty( $layers_raw ) ) {
@@ -406,6 +502,15 @@ function rrt_label_handle_submit() {
 			$sheet_path = null;
 		}
 
+		// Pete, 2026-11-29: HP Color LaserJet Pro MFP M477 margin fix — see
+		// rrt_label_composite_sheet_hp_safe()'s own note. Built from the
+		// normal sheet above (not the flat composite), so it's a no-op
+		// addition if that one failed too.
+		$sheet_path_hp = $sheet_path ? rrt_label_composite_sheet_hp_safe( $size_key, $sheet_path, $design_dir, $labels_needed, $file_prefix ) : null;
+		if ( is_wp_error( $sheet_path_hp ) ) {
+			$sheet_path_hp = null;
+		}
+
 		$original_paths = rrt_label_save_originals( $design_dir, $layers, $file_prefix );
 
 		$proof_path = rrt_label_composite_proof( $size_key, $composite_path, $design_dir, $file_prefix );
@@ -424,14 +529,24 @@ function rrt_label_handle_submit() {
 			'composite_path'     => $composite_path,
 			'layer_paths'        => $layer_paths,
 			'sheet_path'         => $sheet_path,
+			'sheet_path_hp'      => $sheet_path_hp,
 			'original_paths'     => $original_paths,
 			'proof_path'         => $proof_path,
+			// Added for the WooCommerce cart integration
+			// (inc/woocommerce-cart-integration.php) — harmless to every
+			// other consumer of $design_results, which only reads named keys.
+			'flavor_key'         => $flavor_key,
+			'size_key'           => $size_key,
+			'design_dir'         => $design_dir,
+			'ship_mode'          => $ship_mode,
+			'ship_to'            => $ship_to,
+			'recipients'         => $recipients,
 		);
 		$dropped_logo_count_total += $resolved['dropped_logo_count'];
 	}
 
-	if ( empty( $design_results ) ) {
-		wp_send_json_error( array( 'message' => 'Please add a logo and/or some text to your label.' ) );
+	if ( empty( $design_results ) && empty( $product_results ) ) {
+		wp_send_json_error( array( 'message' => 'Please add a logo and/or some text to your label, or add a product.' ) );
 	}
 
 	$order_fields = array(
@@ -444,6 +559,17 @@ function rrt_label_handle_submit() {
 		'dropped_logo_count' => $dropped_logo_count_total,
 	);
 
+	// Pete's wired path (original-almond/8oz only, product #12 so far): try
+	// to route every design in this submission into a real WooCommerce
+	// cart instead of emailing Pete immediately. ANY design that isn't
+	// (yet) mapped to a real product sinks the WHOLE submission back to
+	// the line below, completely unchanged from before this feature
+	// existed — never a submission split across both paths. See
+	// inc/woocommerce-cart-integration.php.
+	$cart_redirect_url = function_exists( 'rrt_label_maybe_route_to_cart' )
+		? rrt_label_maybe_route_to_cart( $design_results, $order_dir, $product_results )
+		: false;
+
 	// Email is attempted (useful once this is live on GoDaddy, where real
 	// mail delivery works), but Pete, 2026-10-18: "don't need mail, it can
 	// go to a file, just give me the folder/filename" — on local XAMPP
@@ -451,7 +577,9 @@ function rrt_label_handle_submit() {
 	// fails or just never gets tested at all. Either way, the files on
 	// disk (now in $order_dir, alongside order-info.txt below) are the
 	// real, always-true answer regardless of whether mail works.
-	rrt_label_email_submission( $order_fields, $design_results, $order_dir );
+	if ( ! $cart_redirect_url ) {
+		rrt_label_email_submission( $order_fields, $design_results, $order_dir );
+	}
 
 	// Same details as the email body, saved to disk too so the folder is
 	// self-contained — every part of the order "side by side," per Pete's
@@ -503,6 +631,11 @@ function rrt_label_handle_submit() {
 				: "Thanks, {$name}! Your label design has been submitted — we'll be in touch.",
 			'folder'    => wp_normalize_path( $order_dir ),
 			'filenames' => array_map( 'basename', $all_paths ),
+			// Only set on the new WooCommerce cart path (see
+			// inc/woocommerce-cart-integration.php) — null on every
+			// submission still using the legacy email-only flow, same as
+			// before this field existed.
+			'redirect'  => $cart_redirect_url ? $cart_redirect_url : null,
 		)
 	);
 }
@@ -909,6 +1042,75 @@ function rrt_label_composite_sheet( $size_key, $composite_path, $order_dir, $lab
 	$out_path = sprintf( '%s/%sprint-sheet-qty%d.png', $order_dir, $file_prefix, $labels_needed );
 	imagepng( $sheet, $out_path, 6 );
 	imagedestroy( $sheet );
+	rrt_label_set_png_dpi( $out_path, 300 );
+
+	return $out_path;
+}
+
+/**
+ * Pete, 2026-11-29: "add this output/sheet of multiple labels... in
+ * addition to everything else" — a second version of
+ * rrt_label_composite_sheet()'s own output, for his HP Color LaserJet Pro
+ * MFP M477 (Windows 11 machine) specifically. That sheet is 11.000in
+ * tall with NO margin built in at top/bottom (see rrt_label_sizes()'s own
+ * note — the last 1in of label height is a hidden box-wrap overlap seam,
+ * never visible once wrapped, which is the only "spare" vertical room
+ * the design has). His Ricoh (driven through Photoshop CS4) prints that
+ * full 11in fine; the HP can't — its hardware non-printable margin forces
+ * its driver to rescale the WHOLE sheet down and recenter it to fit,
+ * which shifts every fold-line position enough to visibly misalign on
+ * the box.
+ *
+ * Rather than fight the HP's own auto-fit behavior (unreliable across
+ * drivers/apps), this bakes an equivalent safe margin in ahead of time:
+ * uniformly scales the whole sheet down just enough to leave
+ * RRT_LABEL_HP_SHEET_MARGIN_IN of blank white top and bottom, re-centers
+ * it on a canvas the exact same pixel dimensions as the original sheet
+ * (so both sheets still print at the same "Actual Size/Same as Document
+ * Size" — no driver setting has to change between the two), carved out
+ * of that same hidden-overlap tolerance. UNIFORM scale (not a vertical-
+ * only squeeze) so nothing on the label distorts — the already-generous
+ * side margins (see rrt_label_sheet_config()'s own note) just get a
+ * little more generous too, which is harmless.
+ *
+ * 0.25in is a starting value, not a measured one — comfortably bigger
+ * than a typical LaserJet's ~0.17in spec so it should clear the HP's own
+ * auto-rescale trigger on the first real test print. Pete: print this
+ * version at "Actual Size"/"Same as Document Size" (see the chat for the
+ * driver steps), measure any remaining drift, and this constant is the
+ * one number to tune — raise it if still shifting, it's free to go up to
+ * just under 1in before eating into real label content.
+ */
+if ( ! defined( 'RRT_LABEL_HP_SHEET_MARGIN_IN' ) ) {
+	define( 'RRT_LABEL_HP_SHEET_MARGIN_IN', 0.25 );
+}
+function rrt_label_composite_sheet_hp_safe( $size_key, $sheet_path, $order_dir, $labels_needed, $file_prefix = '' ) {
+	$sizes = rrt_label_sizes();
+	$dpi   = $sizes[ $size_key ]['dpi'] ?? 300;
+
+	$sheet = imagecreatefrompng( $sheet_path );
+	if ( ! $sheet ) {
+		return new WP_Error( 'rrt_bad_sheet', 'Could not open the print-ready sheet to build the HP-safe version.' );
+	}
+	$width  = imagesx( $sheet );
+	$height = imagesy( $sheet );
+
+	$margin_px = (int) round( RRT_LABEL_HP_SHEET_MARGIN_IN * $dpi );
+	$new_h     = max( 1, $height - ( 2 * $margin_px ) );
+	$scale     = $new_h / $height;
+	$new_w     = (int) round( $width * $scale );
+
+	$out = imagecreatetruecolor( $width, $height );
+	$white = imagecolorallocate( $out, 255, 255, 255 );
+	imagefilledrectangle( $out, 0, 0, $width - 1, $height - 1, $white );
+
+	$dst_x = (int) round( ( $width - $new_w ) / 2 );
+	imagecopyresampled( $out, $sheet, $dst_x, $margin_px, 0, 0, $new_w, $new_h, $width, $height );
+	imagedestroy( $sheet );
+
+	$out_path = sprintf( '%s/%sprint-sheet-qty%d-HP-SAFE.png', $order_dir, $file_prefix, $labels_needed );
+	imagepng( $out, $out_path, 6 );
+	imagedestroy( $out );
 	rrt_label_set_png_dpi( $out_path, 300 );
 
 	return $out_path;
@@ -1643,6 +1845,13 @@ function rrt_label_email_submission( $order_fields, $design_results, $order_dir 
 		}
 		if ( $design_result['sheet_path'] && file_exists( $design_result['sheet_path'] ) ) {
 			$files[ sprintf( 'Print-ready sheet (%d labels tiled)', $design_result['labels_needed'] ) ] = $design_result['sheet_path'];
+		}
+		// Pete, 2026-11-29: "add this output... in addition to everything
+		// else" — the HP M477-safe version, alongside the normal sheet
+		// above, never instead of it. See rrt_label_composite_sheet_hp_safe()'s
+		// own note for why this exists and what to tune if it's still off.
+		if ( ! empty( $design_result['sheet_path_hp'] ) && file_exists( $design_result['sheet_path_hp'] ) ) {
+			$files[ sprintf( 'Print-ready sheet — HP printer safe margin (%d labels tiled)', $design_result['labels_needed'] ) ] = $design_result['sheet_path_hp'];
 		}
 		if ( $design_result['proof_path'] && file_exists( $design_result['proof_path'] ) ) {
 			$files['Customer-facing proof (logo/text in context)'] = $design_result['proof_path'];
