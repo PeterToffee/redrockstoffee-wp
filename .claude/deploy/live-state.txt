@@ -7,7 +7,7 @@ e52b7e8dff8528d66f790af6721940e3  assets/label-configurator.css
 63248f2d1ba23cd616f268473d0b77ed  assets/label-configurator.js
 0a9ca8450494d00b7b047eacf23b1a2f  inc/accessibility-statement.php
 b989d944fb5b4ab8c0d34c5a0990237d  inc/convert-logo.php
-ec406cbd9d33946377ec7c65c861ebf8  inc/handle-submission.php
+6bd186ea7f32d24a9c671e1a6949503f  inc/handle-submission.php
 121b770a5fb724b8b9397aa6013c1666  inc/harry-path.php
 2775d8d3f6493f82707d83e87bbc1005  inc/hero-ken-burns.php
 3711690ee898c337b091fcc021581494  inc/home-starburst.php
