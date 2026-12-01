@@ -797,6 +797,44 @@ function rrt_label_write_order_info( $order_dir, $order_fields, $design_results 
  * (e.g. straight from the email's download link). Built once per design
  * in rrt_label_handle_submit() as "{customer-name}-{flavor}-{size}-".
  */
+
+/**
+ * Pete, 2026-12-01: "just printed an old version of a 3 up file sheet
+ * using gimp and the area we can edit... shows up/prints as a tone, a
+ * yellowy square." Traced directly (pixel-sampled the live print-ready
+ * file byte for byte): template_print_file isn't actually pure white
+ * across the customer's blank zone — 4oz-template-print.jpg's zone is
+ * baked in at roughly RGB(252,252,250), a faint warm/yellow-biased
+ * off-white (likely a side effect of the one-time CMYK->sRGB ICC
+ * conversion that produced this file in the first place — see
+ * rrt_label_sizes()'s own note on template_print_file). On screen (GIMP,
+ * a browser preview) a few points out of 255 is invisible; some print
+ * paths round near-white up to true paper white before it hits toner
+ * (apparently true of the Ricoh/Photoshop CS4 path); others (a generic
+ * driver on the HP machine) reproduce it faithfully, laying down a
+ * visible yellow tint across the whole zone, since blue is the
+ * deficient channel. 8oz-template-print.jpg checked clean (confirmed
+ * true 255,255,255 in its zone), but this runs for both sizes anyway —
+ * harmless on an already-clean template, and defensive against the next
+ * template re-export carrying the same artifact.
+ *
+ * The zone is explicitly customer-content space (rrt_label_zone_px()) —
+ * nothing from the template's own artwork is meant to show there — so
+ * flattening it to true white before any logo/text gets drawn on top is
+ * always safe, never covers up real label artwork.
+ */
+function rrt_label_flatten_zone_white( $canvas, $px ) {
+	$white = imagecolorallocate( $canvas, 255, 255, 255 );
+	imagefilledrectangle(
+		$canvas,
+		$px['zone_x'],
+		$px['zone_y'],
+		$px['zone_x'] + $px['zone_width'] - 1,
+		$px['zone_y'] + $px['zone_height'] - 1,
+		$white
+	);
+}
+
 function rrt_label_composite( $size_key, $layers, $order_dir, $order_id_text = '', $flavor_key = 'original-almond', $file_prefix = '' ) {
 	$px = rrt_label_zone_px( $size_key );
 	if ( ! $px ) {
@@ -816,6 +854,7 @@ function rrt_label_composite( $size_key, $layers, $order_dir, $order_id_text = '
 	if ( ! $canvas ) {
 		return new WP_Error( 'rrt_bad_template', 'Could not open the label template.' );
 	}
+	rrt_label_flatten_zone_white( $canvas, $px );
 
 	foreach ( $layers as $layer ) {
 		if ( 'logo' === $layer['type'] && $layer['scale'] > 0 ) {
@@ -917,6 +956,7 @@ function rrt_label_composite_layers( $size_key, $layers, $order_dir, $flavor_key
 	if ( ! $template_img ) {
 		return new WP_Error( 'rrt_bad_template', 'Could not open the label template.' );
 	}
+	rrt_label_flatten_zone_white( $template_img, $px );
 	$width  = imagesx( $template_img );
 	$height = imagesy( $template_img );
 
