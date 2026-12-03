@@ -159,7 +159,8 @@ function rrt_label_resolve_design_layers( $layers_raw, $logo_tmp_paths, $sizes, 
 			// consume a slot from logo_tmp_paths (nothing was uploaded for
 			// it — doing so would shift the pairing for every real
 			// uploaded logo after it).
-			$art_key = isset( $raw['art_key'] ) ? sanitize_key( $raw['art_key'] ) : '';
+			$art_key_raw = isset( $raw['art_key'] ) ? (string) $raw['art_key'] : '';
+			$art_key     = sanitize_key( $art_key_raw );
 			// Pete, 2026-11-11: "the slider has to stop enlarging when the
 			// file hits [the dotted line]" — Bill Bartels' order showed a
 			// scale of 150 (% of the zone's own width) draws wider than the
@@ -179,6 +180,38 @@ function rrt_label_resolve_design_layers( $layers_raw, $logo_tmp_paths, $sizes, 
 					'art_key'  => $art_key,
 				);
 				continue;
+			}
+			// Pete, 2026-12-03: "it was a library image, I saw it on the
+			// configurator" — the order still got flagged MISSING ARTWORK.
+			// Root cause: Community Library art (previously-donated customer
+			// images, rrt_label_community_art(), keyed "community:{attachment
+			// id}") was never resolved here at all — only the curated
+			// $art_library above. The on-screen picker merges both lists
+			// (#art-picker-panel in rrt-label-configurator.php), so it looked
+			// completely normal to the customer; this fell straight through
+			// to "nothing uploaded for this slot" below and got counted as a
+			// dropped logo. Matched against $art_key_raw, NOT the
+			// sanitize_key()'d $art_key above — sanitize_key() silently
+			// strips ":" (only a-z0-9_- survive it), which would otherwise
+			// mangle "community:8653" into "community8653" and make this
+			// match nothing. Re-checks the _rrt_community_art meta itself
+			// (not just that the key LOOKS like "community:N") so a crafted
+			// art_key can't pull in an arbitrary, non-donated attachment.
+			if ( preg_match( '/^community:([1-9][0-9]*)$/', $art_key_raw, $community_match ) ) {
+				$attachment_id = (int) $community_match[1];
+				$community_path = '1' === get_post_meta( $attachment_id, '_rrt_community_art', true )
+					? get_attached_file( $attachment_id )
+					: false;
+				if ( $community_path && file_exists( $community_path ) ) {
+					$layers[] = array(
+						'type'     => 'logo',
+						'pos'      => $pos,
+						'scale'    => min( 100, max( 0, (float) ( $raw['scale'] ?? 0 ) ) ),
+						'tmp_path' => $community_path,
+						'art_key'  => $art_key,
+					);
+					continue;
+				}
 			}
 			if ( ! isset( $logo_tmp_paths[ $logo_i ] ) ) {
 				++$logo_i;
