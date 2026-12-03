@@ -212,3 +212,7 @@
 ## 2026-12-01 16:34 - deploy 1796168046 (commit a681aa83)
 - inc/handle-submission.php  (DIFF)
 - verified: round trip + live pages passed (5 checks, 0 warnings). Server backups: *.bak.1796168046. Rollback: .claude/deploy/rollback.sh 1796168046 --go
+
+## 2026-12-03 16:18 - deploy 1796168046 (commit e70a406f)
+- inc/handle-submission.php  (DIFF)
+- verified: round trip + live pages passed (9 checks, 0 warnings). Server backups: *.bak.1796168046. Rollback: .claude/deploy/rollback.sh 1796168046 --go
