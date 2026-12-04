@@ -1124,39 +1124,96 @@ function rrt_label_composite_sheet( $size_key, $composite_path, $order_dir, $lab
  * Pete, 2026-11-29: "add this output/sheet of multiple labels... in
  * addition to everything else" — a second version of
  * rrt_label_composite_sheet()'s own output, for his HP Color LaserJet Pro
- * MFP M477 (Windows 11 machine) specifically. That sheet is 11.000in
- * tall with NO margin built in at top/bottom (see rrt_label_sizes()'s own
- * note — the last 1in of label height is a hidden box-wrap overlap seam,
- * never visible once wrapped, which is the only "spare" vertical room
- * the design has). His Ricoh (driven through Photoshop CS4) prints that
- * full 11in fine; the HP can't — its hardware non-printable margin forces
- * its driver to rescale the WHOLE sheet down and recenter it to fit,
- * which shifts every fold-line position enough to visibly misalign on
- * the box.
+ * MFP M477 (Windows 11 machine) specifically. His Ricoh (driven through
+ * Photoshop CS4) prints the full 11in sheet fine; the HP can't — its
+ * hardware non-printable margin forces its driver to rescale the WHOLE
+ * sheet down and recenter it to fit, which shifts every fold-line
+ * position enough to visibly misalign on the box.
  *
- * Rather than fight the HP's own auto-fit behavior (unreliable across
- * drivers/apps), this bakes an equivalent safe margin in ahead of time:
- * uniformly scales the whole sheet down just enough to leave
- * RRT_LABEL_HP_SHEET_MARGIN_IN of blank white top and bottom, re-centers
- * it on a canvas the exact same pixel dimensions as the original sheet
- * (so both sheets still print at the same "Actual Size/Same as Document
- * Size" — no driver setting has to change between the two), carved out
- * of that same hidden-overlap tolerance. UNIFORM scale (not a vertical-
- * only squeeze) so nothing on the label distorts — the already-generous
- * side margins (see rrt_label_sheet_config()'s own note) just get a
- * little more generous too, which is harmless.
+ * Pete, 2026-12-03: "it's just getting shrunk all around, the dimensions
+ * should have been smaller, but the contents/images/text/labelart should
+ * stay the same size, we should have just trimmed white space off the
+ * outside" — the first version of this function (2026-11-29, see git
+ * history) got this backwards: it scaled the WHOLE sheet down to leave a
+ * margin on a canvas the SAME pixel size as the original, which shrinks
+ * the actual printed label artwork. Rewritten to CROP instead — the
+ * canvas gets smaller, every pixel of real content stays at its original
+ * 1:1 scale, exactly as asked.
  *
- * 0.25in is a starting value, not a measured one — comfortably bigger
- * than a typical LaserJet's ~0.17in spec so it should clear the HP's own
- * auto-rescale trigger on the first real test print. Pete: print this
- * version at "Actual Size"/"Same as Document Size" (see the chat for the
- * driver steps), measure any remaining drift, and this constant is the
- * one number to tune — raise it if still shifting, it's free to go up to
- * just under 1in before eating into real label content.
+ * Cropping only works where blank margin genuinely already exists.
+ * Pixel-scanned both bare templates (not assumed): vertically, the top
+ * ~1in is the hidden box-wrap overlap seam (fully blank on both sizes —
+ * see rrt_label_sizes()'s own note on it), and the bottom has its own
+ * smaller blank gap before the mountain-logo artwork starts (~0.48in on
+ * 8oz, ~0.42in on 4oz). BUT the bare template isn't the whole story — the
+ * order-ID sort mark (rrt_label_draw_order_id(), baseline ~0.3in down)
+ * gets drawn into that same top margin on every real composite, and its
+ * glyphs' anti-aliasing reaches slightly above that baseline. A first
+ * version of this function used a flat RRT_LABEL_HP_SHEET_MARGIN_IN crop
+ * on blind faith in the bare-template measurement and clipped 1-2 rows of
+ * that text's anti-aliasing — caught by directly pixel-diffing the
+ * cropped output against a real order's sheet, not assumed safe.
+ *
+ * Fixed by making the crop content-aware instead of a fixed guess:
+ * rrt_label_find_safe_vertical_crop() scans the ACTUAL sheet being
+ * cropped (not the bare template) for where real content starts from
+ * each edge, and never crops past that — capped at
+ * RRT_LABEL_HP_SHEET_MARGIN_IN so it still won't over-trim on a
+ * template/order-ID change that one day leaves a much bigger blank
+ * margin than today's.
+ *
+ * Horizontally this CANNOT do the same trick — measured via
+ * rrt_label_sheet_config()'s own row-width math, the current tiling
+ * leaves exactly 0 slack on either size (the label row already fills the
+ * sheet edge to edge on both 8oz and 4oz), so there is no blank margin
+ * there to crop. If the HP's hardware margin is also clipping the left/
+ * right edges, that has to be solved on the printer/paper-size side
+ * (e.g. a page size wider than the sheet itself, or a driver margin
+ * setting), not by this function — flagged to Pete rather than silently
+ * shrinking content to fake a margin that doesn't exist.
  */
 if ( ! defined( 'RRT_LABEL_HP_SHEET_MARGIN_IN' ) ) {
 	define( 'RRT_LABEL_HP_SHEET_MARGIN_IN', 0.25 );
 }
+
+/**
+ * Scans $img from the top and from the bottom for the first row that
+ * isn't near-white, and returns how many rows are safe to crop off each
+ * edge without touching it — capped at $max_px either way. $tolerance
+ * (0-255, default 5) treats a pixel as "blank" if every channel is within
+ * $tolerance of pure white, same idea as rrt_label_flatten_zone_white()'s
+ * own near-white handling elsewhere in this file, so ordinary JPEG/PNG
+ * compression noise in a "blank" area doesn't fool this into reporting 0
+ * safe rows.
+ */
+function rrt_label_find_safe_vertical_crop( $img, $max_px, $tolerance = 5 ) {
+	$w         = imagesx( $img );
+	$h         = imagesy( $img );
+	$threshold = 255 - $tolerance;
+	$step      = max( 1, (int) floor( $w / 200 ) ); // ~200 sample points per row is plenty to catch real content.
+
+	$row_is_blank = function ( $y ) use ( $img, $w, $step, $threshold ) {
+		for ( $x = 0; $x < $w; $x += $step ) {
+			$rgb = imagecolorat( $img, $x, $y );
+			if ( ( ( $rgb >> 16 ) & 0xFF ) < $threshold || ( ( $rgb >> 8 ) & 0xFF ) < $threshold || ( $rgb & 0xFF ) < $threshold ) {
+				return false;
+			}
+		}
+		return true;
+	};
+
+	$top = 0;
+	while ( $top < $max_px && $top < $h && $row_is_blank( $top ) ) {
+		++$top;
+	}
+	$bottom = 0;
+	while ( $bottom < $max_px && $bottom < $h && $row_is_blank( $h - 1 - $bottom ) ) {
+		++$bottom;
+	}
+
+	return array( $top, $bottom );
+}
+
 function rrt_label_composite_sheet_hp_safe( $size_key, $sheet_path, $order_dir, $labels_needed, $file_prefix = '' ) {
 	$sizes = rrt_label_sizes();
 	$dpi   = $sizes[ $size_key ]['dpi'] ?? 300;
@@ -1168,17 +1225,17 @@ function rrt_label_composite_sheet_hp_safe( $size_key, $sheet_path, $order_dir, 
 	$width  = imagesx( $sheet );
 	$height = imagesy( $sheet );
 
-	$margin_px = (int) round( RRT_LABEL_HP_SHEET_MARGIN_IN * $dpi );
-	$new_h     = max( 1, $height - ( 2 * $margin_px ) );
-	$scale     = $new_h / $height;
-	$new_w     = (int) round( $width * $scale );
+	$max_margin_px             = (int) round( RRT_LABEL_HP_SHEET_MARGIN_IN * $dpi );
+	list( $top_px, $bottom_px ) = rrt_label_find_safe_vertical_crop( $sheet, $max_margin_px );
+	$new_h                      = max( 1, $height - $top_px - $bottom_px );
 
-	$out = imagecreatetruecolor( $width, $height );
-	$white = imagecolorallocate( $out, 255, 255, 255 );
-	imagefilledrectangle( $out, 0, 0, $width - 1, $height - 1, $white );
-
-	$dst_x = (int) round( ( $width - $new_w ) / 2 );
-	imagecopyresampled( $out, $sheet, $dst_x, $margin_px, 0, 0, $new_w, $new_h, $width, $height );
+	// Straight 1:1 crop (imagecopy, never imagecopyresampled) - every
+	// remaining pixel is identical to the source, just with the confirmed-
+	// blank top/bottom rows removed. Width is untouched (see this
+	// function's own note above on why there's nothing safe to crop
+	// there).
+	$out = imagecreatetruecolor( $width, $new_h );
+	imagecopy( $out, $sheet, 0, 0, 0, $top_px, $width, $new_h );
 	imagedestroy( $sheet );
 
 	$out_path = sprintf( '%s/%sprint-sheet-qty%d-HP-SAFE.png', $order_dir, $file_prefix, $labels_needed );
